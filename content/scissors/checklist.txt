@@ -1,0 +1,5 @@
+verify patient identity
+confirm procedure site
+count instruments
+confirm imaging available
+begin procedure
