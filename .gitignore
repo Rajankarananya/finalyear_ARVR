@@ -1,0 +1,41 @@
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Model weights
+*.pt
+*.onnx
+models/*.pt
+models/*.onnx
+models/*.engine
+models/*.tflite
+
+# Datasets, logs & runs
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+runs/
+Ultralytics/
+
+# Video & capture recordings
+*.mp4
+*.avi
+*.mov
+
+# Environment & IDE
+.env
+.vscode/
+.idea/
+.DS_Store
+
+# Ignore test scratch/coverage
+.coverage
+htmlcov/

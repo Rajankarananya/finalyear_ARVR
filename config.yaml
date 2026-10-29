@@ -1,0 +1,51 @@
+camera:
+  index: 0
+  width: 640
+  height: 480
+
+detector:
+  weights: models/best.pt        # falls back to yolov8n.pt if missing
+  conf: 0.3
+  tracker: bytetrack.yaml
+  ignore_classes: [person]
+
+gestures:
+  max_hands: 2
+  detection_conf: 0.6
+  tracking_conf: 0.6
+  pinch_threshold: 0.25          # thumb-index distance / hand size
+  stable_frames: 4               # debounce
+  cooldown_s: 0.5
+  flick_velocity: 1.2            # wrist x speed in hand-sizes per second
+  tap_window_s: 0.3
+
+state:
+  clutch_hold_s: 0.5
+  clutch_grace_s: 0.3
+  palm_hold_s: 0.3
+  lost_timeout_s: 1.5
+  gesture_conf_min: 0.6
+
+hud:
+  panel_opacity: 0.65
+  panel_width: 260
+  smoothing_window: 5
+
+content:
+  root: content
+  mapping:
+    scissors:
+      type: checklist
+      path: content/scissors/checklist.txt
+    forceps:
+      type: slice_series
+      path: content/forceps
+    skull:
+      type: model_frames
+      path: content/skull_model
+    "cell phone":
+      type: slice_series
+      path: content/forceps
+    fallback:
+      type: generic
+      path: ""
