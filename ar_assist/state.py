@@ -33,6 +33,7 @@ class InteractionStateMachine:
         self.clutch_hold_s = s_cfg.get("clutch_hold_s", 0.5)
         self.clutch_grace_s = s_cfg.get("clutch_grace_s", 0.3)
         self.palm_hold_s = s_cfg.get("palm_hold_s", 0.3)
+        self.palm_grace_s = s_cfg.get("palm_grace_s", 0.20)
         self.lost_timeout_s = s_cfg.get("lost_timeout_s", 0.5)
         self.gesture_conf_min = s_cfg.get("gesture_conf_min", 0.6)
 
@@ -42,6 +43,7 @@ class InteractionStateMachine:
         self.clutch_start_time: float | None = None
         self.last_fist_time: float | None = None
         self.palm_start_time: float | None = None
+        self.last_palm_time: float | None = None
         self.last_valid_detection_time: float = 0.0
 
     @property
@@ -123,14 +125,18 @@ class InteractionStateMachine:
 
             # Check OPEN_PALM dismissal
             if "OPEN_PALM" in active_names:
+                self.last_palm_time = current_time
                 if self.palm_start_time is None:
                     self.palm_start_time = current_time
                 elif (current_time - self.palm_start_time) >= self.palm_hold_s:
                     self.current_state = AppState.IDLE
                     self.palm_start_time = None
-                    return self.current_state, []
+                    self.last_palm_time = None
+                    return self.current_state, [GestureEvent("OPEN_PALM", 1.0, 1.0, current_time)]
             else:
-                self.palm_start_time = None
+                if self.last_palm_time is not None and (current_time - self.last_palm_time) > self.palm_grace_s:
+                    self.palm_start_time = None
+                    self.last_palm_time = None
 
             # Only in ACTIVE state are commands forwarded
             actionable_commands = [

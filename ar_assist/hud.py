@@ -26,6 +26,8 @@ class HUDOverlay:
         self.opacity = h_cfg.get("panel_opacity", 0.65)
         self.panel_width = h_cfg.get("panel_width", 260)
         self.smoothing_win = h_cfg.get("smoothing_window", 5)
+        self.preview_in_idle = h_cfg.get("preview_in_idle", True)
+        self.hud_dismissed = False
 
         self.box_history = deque(maxlen=self.smoothing_win)
         self.last_flash_text: str | None = None
@@ -44,6 +46,7 @@ class HUDOverlay:
         view_state: ViewState | None,
         fps: float,
         last_gesture_name: str = "NONE",
+        raw_landmarks: list | None = None,
         debug_info: list[str] | None = None,
     ) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -52,17 +55,28 @@ class HUDOverlay:
         # 1. Top status telemetry strip
         self._draw_status_bar(out, app_state, last_gesture_name, fps)
 
-        # 2. Render state-dependent elements
+        # 2. Render creative AR glowing hand landmarks & connected lines
+        if raw_landmarks:
+            self._draw_creative_hand_landmarks(out, raw_landmarks, app_state, last_gesture_name)
+
+        # 3. Render state-dependent elements
         if app_state == AppState.SAFE_HIDE:
             self._draw_safe_hide_badge(out, w, h)
             return out
 
+        if app_state in (AppState.CLUTCH_ARMED, AppState.ACTIVE):
+            self.hud_dismissed = False
+
         if active_det is not None:
             self._draw_target_box(out, active_det)
-            if app_state in (AppState.CLUTCH_ARMED, AppState.ACTIVE):
-                self._draw_content_panel(out, active_det, content, view_state, w, h, app_state)
+            if not self.hud_dismissed and (self.preview_in_idle or app_state in (AppState.CLUTCH_ARMED, AppState.ACTIVE)):
+                try:
+                    self._draw_content_panel(out, active_det, content, view_state, w, h, app_state)
+                except Exception as err:
+                    cv2.putText(out, f"Panel Error: {err}", (15, h - 20),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 255), 1, cv2.LINE_AA)
 
-        # 3. Optional debug overlay
+        # 4. Optional debug overlay
         if debug_info:
             for idx, text in enumerate(debug_info):
                 cv2.putText(out, text, (15, 60 + idx * 20),
@@ -80,7 +94,77 @@ class HUDOverlay:
         }.get(state, (200, 200, 200))
 
         status_text = f"STATE: {state.value} | GESTURE: {gesture} | FPS: {fps:4.1f}"
-        cv2.putText(frame, status_text, (15, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, state_color, 2, cv2.LINE_AA)
+        if state == AppState.IDLE:
+            status_text += " | Clench FIST (0.5s) to interact"
+        cv2.putText(frame, status_text, (15, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.50, state_color, 2, cv2.LINE_AA)
+
+    def _draw_creative_hand_landmarks(
+        self,
+        frame: np.ndarray,
+        raw_landmarks: list,
+        app_state: AppState,
+        last_gesture: str,
+    ) -> None:
+        """Render futuristic glowing skeleton and connected holographic nodes for hands."""
+        h, w = frame.shape[:2]
+        connections = [
+            (0, 1), (1, 2), (2, 3), (3, 4),        # Thumb
+            (0, 5), (5, 6), (6, 7), (7, 8),        # Index
+            (0, 9), (9, 10), (10, 11), (11, 12),   # Middle
+            (0, 13), (13, 14), (14, 15), (15, 16), # Ring
+            (0, 17), (17, 18), (18, 19), (19, 20), # Pinky
+            (5, 9), (9, 13), (13, 17),             # Knuckle arch
+        ]
+
+        if app_state == AppState.ACTIVE:
+            bone_col = (0, 235, 120)     # Neon emerald green
+            joint_col = (180, 255, 210)
+            tip_col = (0, 255, 180)
+        elif app_state == AppState.CLUTCH_ARMED:
+            bone_col = (0, 210, 255)     # Glowing amber / gold
+            joint_col = (180, 235, 255)
+            tip_col = (0, 230, 255)
+        else:
+            bone_col = (240, 215, 45)    # Futuristic medical cyan
+            joint_col = (255, 240, 180)
+            tip_col = (255, 220, 80)
+
+        for lms in raw_landmarks:
+            coords = []
+            for lm in lms.landmark:
+                px = int(np.clip(lm.x * w, 0, w - 1))
+                py = int(np.clip(lm.y * h, 0, h - 1))
+                coords.append((px, py))
+
+            # 1. Connected holographic bone lines
+            for i1, i2 in connections:
+                pt1, pt2 = coords[i1], coords[i2]
+                # Outer glow line
+                cv2.line(frame, pt1, pt2, (bone_col[0] // 2, bone_col[1] // 2, bone_col[2] // 2), 4, cv2.LINE_AA)
+                # Inner sharp beam
+                cv2.line(frame, pt1, pt2, bone_col, 2, cv2.LINE_AA)
+
+            # 2. Joint and fingertip nodes
+            for idx, pt in enumerate(coords):
+                if idx in (4, 8, 12, 16, 20):
+                    # Fingertip double ring
+                    cv2.circle(frame, pt, 7, tip_col, 2, cv2.LINE_AA)
+                    cv2.circle(frame, pt, 3, (255, 255, 255), -1, cv2.LINE_AA)
+                elif idx == 0:
+                    # Wrist anchor
+                    cv2.circle(frame, pt, 8, bone_col, -1, cv2.LINE_AA)
+                    cv2.circle(frame, pt, 4, (255, 255, 255), -1, cv2.LINE_AA)
+                else:
+                    # Knuckle / joint dot
+                    cv2.circle(frame, pt, 3, joint_col, -1, cv2.LINE_AA)
+
+            # 3. Palm center hologram dot
+            wrist_pt = coords[0]
+            middle_mcp = coords[9]
+            palm_cx = (wrist_pt[0] + middle_mcp[0]) // 2
+            palm_cy = (wrist_pt[1] + middle_mcp[1]) // 2
+            cv2.circle(frame, (palm_cx, palm_cy), 5, bone_col, 1, cv2.LINE_AA)
+            cv2.circle(frame, (palm_cx, palm_cy), 2, (255, 255, 255), -1, cv2.LINE_AA)
 
     def _draw_safe_hide_badge(self, frame: np.ndarray, w: int, h: int) -> None:
         badge_w, badge_h = 240, 44
@@ -141,8 +225,9 @@ class HUDOverlay:
         cv2.rectangle(frame, (px, py), (px + pw, py + ph), border_col, 2)
 
         # Header title
-        cv2.putText(frame, content.title[:24], (px + 10, py + 22),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 240, 255), 1, cv2.LINE_AA)
+        title_suffix = " [STANDBY]" if state == AppState.IDLE else ""
+        cv2.putText(frame, (content.title[:18] + title_suffix), (px + 10, py + 22),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 240, 255) if state != AppState.IDLE else (180, 210, 220), 1, cv2.LINE_AA)
 
         # Content body
         if content.content_type in ("slice_series", "model_frames"):
@@ -163,13 +248,51 @@ class HUDOverlay:
     ) -> None:
         idx = state.index % len(content.items)
         img = content.items[idx]
-        if isinstance(img, np.ndarray):
-            target_w = pw - 20
-            target_h = ph - 65
-            resized = cv2.resize(img, (target_w, target_h))
-            frame[py + 32: py + 32 + target_h, px + 10: px + 10 + target_w] = resized
+        if isinstance(img, np.ndarray) and img.size > 0:
+            target_w = max(10, pw - 20)
+            target_h = max(10, ph - 65)
 
-        info = f"Frame {idx + 1}/{len(content.items)} | Zoom: {state.zoom:.1f}x"
+            # 1. Apply 90-degree index-pointing orientation (0, 90, 180, 270 deg) FIRST
+            rot_img = img
+            if state.rotation_angle == 90:
+                rot_img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+            elif state.rotation_angle == 180:
+                rot_img = cv2.rotate(img, cv2.ROTATE_180)
+            elif state.rotation_angle == 270:
+                rot_img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+            # 2. Digital zoom if zoom > 1.05
+            if state.zoom > 1.05:
+                zh, zw = rot_img.shape[:2]
+                crop_h = max(10, int(zh / state.zoom))
+                crop_w = max(10, int(zw / state.zoom))
+                cy, cx = zh // 2, zw // 2
+                y1 = max(0, cy - crop_h // 2)
+                y2 = min(zh, y1 + crop_h)
+                x1 = max(0, cx - crop_w // 2)
+                x2 = min(zw, x1 + crop_w)
+                if y2 > y1 and x2 > x1:
+                    rot_img = rot_img[y1:y2, x1:x2]
+
+            # 3. Resize to fit the designated panel box (guarantees exact target_w x target_h)
+            resized = cv2.resize(rot_img, (target_w, target_h))
+
+            # 4. Safely blit into frame with boundary protection
+            dest_y1 = py + 32
+            dest_y2 = dest_y1 + target_h
+            dest_x1 = px + 10
+            dest_x2 = dest_x1 + target_w
+
+            if (
+                dest_y2 <= frame.shape[0]
+                and dest_x2 <= frame.shape[1]
+                and dest_y1 >= 0
+                and dest_x1 >= 0
+                and resized.shape[:2] == (target_h, target_w)
+            ):
+                frame[dest_y1:dest_y2, dest_x1:dest_x2] = resized
+
+        info = f"Frame {idx + 1}/{len(content.items)} | Rot: {state.rotation_angle} deg | Zoom: {state.zoom:.1f}x"
         cv2.putText(frame, info, (px + 10, py + ph - 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1, cv2.LINE_AA)
 

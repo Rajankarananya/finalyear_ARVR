@@ -2,12 +2,14 @@
 
 import numpy as np
 import pytest
+import torch
 
 from ar_assist.gestures import (
     compute_hand_scale,
     count_extended_fingers,
     compute_pinch_metric,
     classify_static_pose,
+    check_index_pointing_direction,
     GestureRecognizer,
     GestureEvent,
 )
@@ -156,3 +158,67 @@ def test_fist_held_boolean_persistent_across_cooldown():
     now += 0.033
     rec.update_with_landmarks([open_pts], now=now)
     assert not rec.fist_held
+
+
+def test_gesture_mlp_inference():
+    from ar_assist.gesture_model import GestureClassifierInference, GestureMLP
+    # 1. Model init & forward shape
+    model = GestureMLP(input_dim=63, num_classes=7)
+    dummy_input = torch.randn(2, 63)
+    out = model(dummy_input)
+    assert out.shape == (2, 7)
+
+    # 2. Classifier inference if weights present
+    clf = GestureClassifierInference("models/gesture_mlp.pt")
+    if clf.is_available():
+        pts = make_landmarks_skeleton()
+        pred, conf = clf.predict(pts.flatten())
+        assert pred in ("OPEN_PALM", "FIST", "PINCH", "PINCH_ROTATE", "TAP", "FLICK_LEFT", "FLICK_RIGHT")
+        assert 0.0 <= conf <= 1.0
+
+
+def test_check_index_pointing_direction_four_ways():
+    """Verify 4-way index finger orientation detection (0, 90, 180, 270 deg)."""
+    # Create hand base with wrist at (0.5, 0.6)
+    pts = np.zeros((21, 3), dtype=np.float32)
+    pts[0] = [0.5, 0.6, 0.0]  # wrist
+
+    # Thumb curled
+    pts[4] = [0.45, 0.58, 0.0]
+
+    # Index MCP at (0.5, 0.5)
+    pts[5] = [0.5, 0.5, 0.0]
+
+    # Middle, Ring, Pinky curled close to wrist
+    pts[9] = [0.53, 0.52, 0.0]
+    pts[12] = [0.52, 0.58, 0.0]  # tip curled
+    pts[13] = [0.56, 0.54, 0.0]
+    pts[16] = [0.55, 0.59, 0.0]  # tip curled
+    pts[17] = [0.59, 0.56, 0.0]
+    pts[20] = [0.58, 0.60, 0.0]  # tip curled
+
+    scale = 0.2
+
+    # 1. Pointing UP (dy < 0): tip at (0.5, 0.25) -> 0 deg
+    pts[8] = [0.5, 0.25, 0.0]
+    assert check_index_pointing_direction(pts, scale) == 0
+
+    # 2. Pointing RIGHT (dx > 0): tip at (0.75, 0.5) -> 90 deg
+    pts[8] = [0.75, 0.5, 0.0]
+    assert check_index_pointing_direction(pts, scale) == 90
+
+    # 3. Pointing DOWN (dy > 0): tip at (0.5, 0.85) -> 180 deg
+    # Move wrist to (0.35, 0.5) so tip is further from wrist than MCP
+    pts[0] = [0.35, 0.5, 0.0]
+    pts[8] = [0.5, 0.85, 0.0]
+    assert check_index_pointing_direction(pts, scale) == 180
+
+    # 4. Pointing LEFT (dx < 0): tip at (0.2, 0.5) -> 270 deg
+    pts[0] = [0.5, 0.6, 0.0]
+    pts[8] = [0.2, 0.5, 0.0]
+    assert check_index_pointing_direction(pts, scale) == 270
+
+    # 5. Non-pointing cases: open palm returns None
+    open_hand = make_landmarks_skeleton()
+    assert check_index_pointing_direction(open_hand, compute_hand_scale(open_hand)) is None
+

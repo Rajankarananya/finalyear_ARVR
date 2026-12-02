@@ -78,6 +78,47 @@ def classify_static_pose(pts: np.ndarray, pinch_thresh: float = 0.25) -> str:
     return "NONE"
 
 
+def check_index_pointing_direction(pts: np.ndarray, hand_scale: float) -> int | None:
+    """Detect if hand is in pointing pose (fist closed with index finger extended).
+    
+    Returns 90-degree increment orientation angle:
+      - 0 deg   : Index pointing UP (straight along Y axis)
+      - 90 deg  : Index pointing RIGHT (+X)
+      - 180 deg : Index pointing DOWN (+Y)
+      - 270 deg : Index pointing LEFT (-X)
+    """
+    wrist = pts[0][:2]
+    index_tip = pts[8][:2]
+    index_mcp = pts[5][:2]
+    
+    # Check index extended
+    tip_dist = float(np.linalg.norm(index_tip - wrist))
+    mcp_dist = float(np.linalg.norm(index_mcp - wrist))
+    if tip_dist < mcp_dist * 1.15:
+        return None
+
+    # Check that middle, ring, pinky are curled inward
+    curled = []
+    for tip_idx, mcp_idx in [(12, 9), (16, 13), (20, 17)]:
+        t_d = float(np.linalg.norm(pts[tip_idx][:2] - wrist))
+        m_d = float(np.linalg.norm(pts[mcp_idx][:2] - wrist))
+        curled.append(t_d < m_d * 1.20)
+    if sum(curled) < 2:
+        return None
+
+    # Direction vector from index MCP to index TIP
+    dx = float(index_tip[0] - index_mcp[0])
+    dy = float(index_tip[1] - index_mcp[1])
+
+    # In image coordinates, Y increases downward:
+    if abs(dx) > abs(dy):
+        # Horizontal: right (dx > 0) or left (dx < 0)
+        return 90 if dx > 0 else 270
+    else:
+        # Vertical: up (dy < 0) -> straight (0 deg); down (dy > 0) -> 180 deg
+        return 0 if dy < 0 else 180
+
+
 class GestureRecognizer:
     """MediaPipe wrapper with temporal debounce, velocity, and dynamic gesture tracking."""
 
@@ -100,6 +141,17 @@ class GestureRecognizer:
         self.index_history = deque(maxlen=8)   # (timestamp, index_y, index_z)
         self.last_pinch_angle: float | None = None
         self.prev_two_hand_dist: float | None = None
+
+        # ML classifier instance (optional neural network model)
+        model_path = g_cfg.get("model_path", "models/gesture_mlp.pt")
+        self.ml_classifier = None
+        try:
+            from ar_assist.gesture_model import GestureClassifierInference
+            clf = GestureClassifierInference(model_path)
+            if clf.is_available():
+                self.ml_classifier = clf
+        except Exception:
+            self.ml_classifier = None
 
         # MediaPipe instance (initialized lazily or if available)
         self.hands_solution = None
@@ -156,13 +208,28 @@ class GestureRecognizer:
         hand_scale = compute_hand_scale(primary)
         wrist_pos = primary[0]
         index_tip = primary[8]
-        raw_pose = classify_static_pose(primary, self.pinch_thresh)
+        rule_pose = classify_static_pose(primary, self.pinch_thresh)
+        raw_pose = rule_pose
+
+        # Optional ML Neural Network fusion
+        if self.ml_classifier is not None:
+            norm_pts = (primary - wrist_pos) / hand_scale
+            ml_pose, ml_conf = self.ml_classifier.predict(norm_pts.flatten())
+            if ml_conf >= 0.85 and ml_pose in ("FIST", "OPEN_PALM", "PINCH"):
+                # Preserve rule-verified OPEN_PALM to prevent artificial distortion during rapid flicks
+                if not (rule_pose == "OPEN_PALM" and ml_pose == "FIST"):
+                    raw_pose = ml_pose
 
         # 1. Update temporal queues
         self.wrist_history.append((now, float(wrist_pos[0]), hand_scale))
         self.index_history.append((now, float(index_tip[1]), float(index_tip[2])))
 
-        # 2. Check Two-Hand ZOOM
+        # 2. Check Index Pointing 4-way 90-degree Rotation
+        index_dir = check_index_pointing_direction(primary, hand_scale)
+        if index_dir is not None:
+            events.append(GestureEvent("INDEX_ROTATE_90", value=float(index_dir), confidence=0.95, timestamp=now))
+
+        # 3. Check Two-Hand ZOOM
         if len(hands_pts) >= 2:
             tip1 = hands_pts[0][8][:2]
             tip2 = hands_pts[1][8][:2]

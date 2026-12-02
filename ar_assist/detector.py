@@ -7,6 +7,8 @@ and selects the active object using hand-proximity or simulated head-gaze center
 from dataclasses import dataclass
 import os
 import math
+import threading
+import time
 import numpy as np
 
 
@@ -19,14 +21,16 @@ class Detection:
 
 
 class ObjectDetector:
-    """YOLOv8 tracking wrapper with automatic weights fallback."""
+    """YOLOv8 tracking wrapper with automatic weights fallback and optional async worker."""
 
     def __init__(self, config: dict | None = None) -> None:
         cfg = config or {}
         det_cfg = cfg.get("detector", {})
         custom_weights = det_cfg.get("weights", "models/best.pt")
-        self.conf_thresh = det_cfg.get("conf", 0.5)
+        self.conf_thresh = det_cfg.get("conf", 0.45)
         self.tracker_config = det_cfg.get("tracker", "bytetrack.yaml")
+        self.async_mode = det_cfg.get("async_mode", False)
+        self.class_aliases = {str(k).lower().strip(): str(v) for k, v in det_cfg.get("class_aliases", {}).items()}
         ignore_list = det_cfg.get("ignore_classes", [])
         self.ignore_classes = {str(c).lower().strip() for c in ignore_list if c}
 
@@ -45,8 +49,38 @@ class ObjectDetector:
         except Exception as e:
             print(f"[Detector] Warning: Could not initialize YOLO model: {e}")
 
-    def track(self, frame_bgr: np.ndarray) -> list[Detection]:
-        """Run tracking on a single frame and return standardized Detections."""
+        # Async worker thread setup
+        self._running = False
+        self._thread = None
+        self._lock = threading.Lock()
+        self._new_frame_event = threading.Event()
+        self._latest_input_frame: np.ndarray | None = None
+        self._cached_detections: list[Detection] = []
+
+        if self.async_mode and self.model is not None:
+            self._running = True
+            self._thread = threading.Thread(target=self._worker_loop, daemon=True)
+            self._thread.start()
+            print("[Detector] Asynchronous tracking worker thread started (target >= 30 FPS).")
+
+    def _worker_loop(self) -> None:
+        """Background worker continually processing newest available frame."""
+        while self._running:
+            if not self._new_frame_event.wait(timeout=0.1):
+                continue
+            self._new_frame_event.clear()
+
+            with self._lock:
+                if self._latest_input_frame is None:
+                    continue
+                frame = self._latest_input_frame.copy()
+
+            dets = self._run_inference(frame)
+
+            with self._lock:
+                self._cached_detections = dets
+
+    def _run_inference(self, frame_bgr: np.ndarray) -> list[Detection]:
         if self.model is None or frame_bgr is None:
             return []
 
@@ -87,14 +121,35 @@ class ObjectDetector:
         for i in range(len(boxes)):
             c_id = int(cls_ids[i])
             c_name = names.get(c_id, str(c_id)) if names else str(c_id)
-            if c_name.lower() in self.ignore_classes:
+            c_name_lower = c_name.lower().strip()
+            if c_name_lower in self.ignore_classes:
                 continue
+            # Apply class alias if configured (e.g. knife -> scalpel)
+            c_name = self.class_aliases.get(c_name_lower, c_name)
             t_id = int(track_ids[i]) if track_ids is not None else (i + 1)
             c_conf = float(confs[i])
             x1, y1, x2, y2 = [int(v) for v in xyxy[i]]
             detections.append(Detection(track_id=t_id, class_name=c_name, conf=c_conf, bbox=(x1, y1, x2, y2)))
 
         return detections
+
+    def track(self, frame_bgr: np.ndarray) -> list[Detection]:
+        """Run tracking on a frame; returns cached detections immediately in async mode."""
+        if not self.async_mode:
+            return self._run_inference(frame_bgr)
+
+        # In async mode, update input frame buffer and return cached detections immediately
+        with self._lock:
+            self._latest_input_frame = frame_bgr
+            self._new_frame_event.set()
+            return list(self._cached_detections)
+
+    def close(self) -> None:
+        """Shut down background worker thread."""
+        self._running = False
+        self._new_frame_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=0.5)
 
 
 def pick_active(

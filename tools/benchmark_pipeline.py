@@ -26,7 +26,7 @@ def run_benchmark(num_frames: int = 60) -> str:
     print("=" * 65)
 
     config = {
-        "detector": {"ignore_classes": ["person"], "conf": 0.4},
+        "detector": {"ignore_classes": ["person"], "conf": 0.4, "async_mode": True},
         "gestures": {"detection_conf": 0.5, "tracking_conf": 0.5},
         "hud": {"panel_width": 260, "panel_opacity": 0.65},
         "content": {"root": "content", "mapping": {"scissors": {"type": "checklist", "path": "content/scissors/checklist.txt"}}},
@@ -86,6 +86,7 @@ def run_benchmark(num_frames: int = 60) -> str:
             # Simulate display window buffer flush without opening desktop GUI window
             _ = cv2.cvtColor(out_frame, cv2.COLOR_BGR2RGB)
 
+    detector.close()
     report = metrics.save_summary_and_report()
     return report
 

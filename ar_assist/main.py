@@ -126,6 +126,8 @@ def run(config_path: str = "config.yaml") -> None:
                         last_gesture_name = cmd_event.name
                         cmd = context_mgr.to_command(content.content_type, cmd_event)
                         if cmd is not None:
+                            if cmd == "DISMISS":
+                                hud.hud_dismissed = True
                             context_mgr.apply_command(cmd, content, view_state, cmd_event)
                             hud.trigger_flash(cmd.replace("_", " "))
                             logger.log_command(current_state, cmd_event.name, cmd)
@@ -145,12 +147,6 @@ def run(config_path: str = "config.yaml") -> None:
                         f"events: {ev_names} | clutch_timer: {state_machine.clutch_timer:.2f}s"
                     )
                     debug_info.append(f"Detections: {len(detections)} | Target: {active_det.class_name if active_det else 'None'}")
-                    if raw_landmarks:
-                        import mediapipe as mp
-                        for lms in raw_landmarks:
-                            mp.solutions.drawing_utils.draw_landmarks(
-                                frame, lms, mp.solutions.hands.HAND_CONNECTIONS
-                            )
 
                 fps = metrics.end_frame()
                 out_frame = hud.render(
@@ -161,6 +157,7 @@ def run(config_path: str = "config.yaml") -> None:
                     view_state=view_state,
                     fps=fps,
                     last_gesture_name=last_gesture_name,
+                    raw_landmarks=raw_landmarks,
                     debug_info=debug_info if show_debug else None,
                 )
 
@@ -184,6 +181,7 @@ def run(config_path: str = "config.yaml") -> None:
         cam.release()
         cv2.destroyAllWindows()
         gesture_rec.close()
+        detector.close()
         print("\n[Main] Session terminated cleanly.")
         metrics.save_summary_and_report()
 

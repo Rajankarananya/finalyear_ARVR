@@ -2,35 +2,44 @@ camera:
   index: 0
   width: 640
   height: 480
-
 detector:
-  weights: models/best.pt        # falls back to yolov8n.pt if missing
-  conf: 0.3
+  weights: yolov8n.pt
+  conf: 0.38
   tracker: bytetrack.yaml
-  ignore_classes: [person]
-
+  async_mode: true
+  class_aliases:
+    toothbrush: forceps
+    fork: forceps
+    spoon: forceps
+    remote: forceps
+    knife: scalpel
+    teddy bear: skull
+    vase: skull
+    bowl: skull
+    sports ball: skull
+    book: skull
+  ignore_classes:
+  - person
 gestures:
   max_hands: 2
-  detection_conf: 0.6
+  detection_conf: 0.55
   tracking_conf: 0.6
-  pinch_threshold: 0.25          # thumb-index distance / hand size
-  stable_frames: 4               # debounce
+  pinch_threshold: 0.35
+  stable_frames: 4
   cooldown_s: 0.5
-  flick_velocity: 1.2            # wrist x speed in hand-sizes per second
+  flick_velocity: 1.05
   tap_window_s: 0.3
-
 state:
-  clutch_hold_s: 0.5
-  clutch_grace_s: 0.3
+  clutch_hold_s: 0.45
+  clutch_grace_s: 0.35
   palm_hold_s: 0.3
   lost_timeout_s: 1.5
   gesture_conf_min: 0.6
-
 hud:
   panel_opacity: 0.65
   panel_width: 260
   smoothing_window: 5
-
+  preview_in_idle: true
 content:
   root: content
   mapping:
@@ -40,12 +49,53 @@ content:
     forceps:
       type: slice_series
       path: content/forceps
+    tweezers:
+      type: slice_series
+      path: content/forceps
+    cell phone:
+      type: slice_series
+      path: content/forceps
+    scalpel:
+      type: slice_series
+      path: content/forceps
+    knife:
+      type: slice_series
+      path: content/forceps
+    retractor:
+      type: model_frames
+      path: content/skull_model
+    needle_driver:
+      type: checklist
+      path: content/scissors/checklist.txt
     skull:
       type: model_frames
       path: content/skull_model
-    "cell phone":
+    teddy bear:
+      type: model_frames
+      path: content/skull_model
+    vase:
+      type: model_frames
+      path: content/skull_model
+    bowl:
+      type: model_frames
+      path: content/skull_model
+    book:
+      type: model_frames
+      path: content/skull_model
+    fallback:
       type: slice_series
       path: content/forceps
-    fallback:
-      type: generic
-      path: ""
+profiles:
+  active: surgical_gloves
+  bare_hands:
+    pinch_threshold: 0.25
+    clutch_hold_s: 0.5
+    clutch_grace_s: 0.3
+    flick_velocity: 1.2
+    detection_conf: 0.6
+  surgical_gloves:
+    pinch_threshold: 0.35
+    clutch_hold_s: 0.45
+    clutch_grace_s: 0.35
+    flick_velocity: 1.05
+    detection_conf: 0.55

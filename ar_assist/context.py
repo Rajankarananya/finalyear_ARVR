@@ -6,6 +6,7 @@ and translates abstract gesture events into domain-specific view commands.
 
 from dataclasses import dataclass, field
 import os
+import time
 import glob
 import cv2
 import numpy as np
@@ -17,6 +18,9 @@ class ViewState:
     index: int = 0
     zoom: float = 1.0
     confirmed_steps: set[int] = field(default_factory=set)
+    rotation_angle: int = 0          # 0, 90, 180, 270 degrees
+    accumulated_angle: float = 0.0   # Accumulated scroll delta for smooth slice stepping
+    last_step_time: float = 0.0      # Timestamp of last slice/frame change
 
 
 @dataclass
@@ -100,6 +104,9 @@ class ContextManager:
         if g_name == "OPEN_PALM":
             return "DISMISS"
 
+        if g_name == "INDEX_ROTATE_90":
+            return "SET_ROTATION_90"
+
         if content_type == "slice_series":
             if g_name == "FLICK_RIGHT":
                 return "NEXT_SLICE"
@@ -146,15 +153,27 @@ class ContextManager:
         if total == 0:
             return
 
+        now = gesture.timestamp if gesture.timestamp > 0 else time.time()
+
         if command in ("NEXT_SLICE", "ROTATE_CW", "NEXT_STEP"):
-            state.index = (state.index + 1) % total
+            if (now - state.last_step_time) >= 0.20:
+                state.index = (state.index + 1) % total
+                state.last_step_time = now
         elif command in ("PREV_SLICE", "ROTATE_CCW", "PREV_STEP"):
-            state.index = (state.index - 1 + total) % total
+            if (now - state.last_step_time) >= 0.20:
+                state.index = (state.index - 1 + total) % total
+                state.last_step_time = now
         elif command in ("SCROLL_SLICES", "ROTATE_SMOOTH"):
-            # gesture.value contains degrees delta
-            step = int(round(gesture.value / 15.0))
-            if step != 0:
+            # Smooth controlled slice stepping: accumulate rotation angle and rate-limit
+            state.accumulated_angle += gesture.value
+            scroll_thresh = 25.0  # require deliberate rotation before advancing
+            if abs(state.accumulated_angle) >= scroll_thresh and (now - state.last_step_time) >= 0.18:
+                step = 1 if state.accumulated_angle > 0 else -1
                 state.index = (state.index + step) % total
+                state.accumulated_angle = 0.0
+                state.last_step_time = now
+        elif command == "SET_ROTATION_90":
+            state.rotation_angle = int(gesture.value)
         elif command == "ZOOM":
             scale_step = 0.15 if gesture.value > 0 else -0.15
             state.zoom = float(np.clip(state.zoom + scale_step, 0.5, 3.0))
